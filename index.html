@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MeshCore Repeater / Room server USB setup</title>
+  <title>MeshCore Repeater / Room server setup</title>
   <link href="./lib/css/beer.css" rel="stylesheet">
   <link href="./css/style.css" rel="stylesheet">
   <link rel="stylesheet" href="./lib/css/leaflet.css" />
@@ -23,7 +23,7 @@
     </div>
     <header>
       <nav>
-        <h5 class="small">Repeater / Room server USB setup</h5>
+        <h5 class="small">Repeater / Room server setup</h5>
         <span class="max"></span>
         <button v-if="app.connected" @click="disconnect">
           <i>usb_off</i><span>Disconnect</span>
@@ -32,9 +32,22 @@
           <progress class="circle small"></progress>
           <span>Connecting...</span>
         </button>
-        <button v-else @click="connect">
-          <i>usb</i><span>Connect</span>
-        </button>
+        <template v-else>
+          <!-- Network features need a plain http page (the devices have no TLS): not shown on an https site -->
+          <template v-if="app.networkPage">
+            <div class="field border small no-margin network-address">
+              <input v-model="app.networkAddress" placeholder="192.168.1.50"
+                aria-label="Device network address" spellcheck="false" autocapitalize="off" autocomplete="off"
+                @keyup.enter="connect('network')">
+            </div>
+            <button class="border" @click="connect('network')" title="Connect over the network (WebSocket console on Ethernet firmware, or a WebSocket-to-TCP bridge)">
+              <i>lan</i><span>Network</span>
+            </button>
+          </template>
+          <button @click="connect('serial')" :title="app.networkPage ? 'Connect over USB (Web Serial)' : null">
+            <i>usb</i><span>{{ app.networkPage ? 'USB' : 'Connect' }}</span>
+          </button>
+        </template>
       </nav>
     </header>
 

@@ -270,3 +270,19 @@ dialog.stats-dialog {
   font-size: 0.95rem;
   line-height: 1.4;
 }
+
+/* page header: let the title, address field and buttons wrap on narrow screens */
+#app > header > nav {
+  flex-wrap: wrap;
+}
+
+#app > header > nav .network-address {
+  flex: 0 1 14rem;
+  min-width: 7rem;
+}
+
+@media (max-width: 480px) {
+  #app > header > nav .network-address {
+    flex-basis: 100%;
+  }
+}
