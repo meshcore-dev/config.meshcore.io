@@ -286,3 +286,40 @@ dialog.stats-dialog {
     flex-basis: 100%;
   }
 }
+
+/* Ethernet OTA dialog */
+dialog.eth-ota-dialog {
+  width: min(46rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - 2rem);
+  top: 1rem;  /* the default is 10% down, which would push a tall dialog off a phone screen */
+  box-sizing: border-box;
+}
+dialog.eth-ota-dialog > header > nav > h6 {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+dialog.eth-ota-dialog > header > nav > .max { display: none; }
+.eth-ota-command {
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding: 0.75em;
+  border-radius: 0.5em;
+  background: var(--surface-variant);
+  font-size: 0.85em;
+}
+.eth-ota-dialog progress:not(.circle) { width: 100%; }
+.eth-ota-file { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-block-start: 1rem; }
+.eth-ota-error { color: var(--error); display: flex; gap: 0.5rem; align-items: flex-start; }
+.eth-ota-ok { color: var(--primary); vertical-align: middle; }
+.eth-ota-dialog details { margin-block-start: 1rem; }
+.eth-ota-dialog details summary { cursor: pointer; }
+.eth-ota-note { opacity: 0.7; margin-block-start: 1.5rem; }
+/* several buttons side by side (failed view): wrap on a phone instead of overflowing */
+.eth-ota-dialog nav.right-align { flex-wrap: wrap; row-gap: 0.5rem; }
+/* choose step: what can go wrong, before starting */
+.eth-ota-safety { margin-block: 1rem; padding-inline-start: 1.25rem; font-size: 0.9em; }
+.eth-ota-safety li + li { margin-block-start: 0.4rem; }
+.eth-ota-error label.checkbox { display: flex; margin-block-start: 0.5rem; color: var(--on-surface); }

@@ -1,5 +1,6 @@
 import { createApp, ref, reactive, onMounted, computed, watch } from '../lib/vue.esm-browser.js';
 import { SerialCLI } from '../lib/serial-cli.js';
+import { readDfuPackage, ethDfuUpload } from '../lib/eth-dfu.js';
 import { VanityKeyGenerator } from '../lib/vanity-key-generator.js';
 import {
   ROOT_UID, isValidRegionName, regionDescendants, regionParentOptions,
@@ -43,10 +44,15 @@ createApp({
       connected: false,
       locked: true,
       showAdvanced: localStorage.getItem('show.advanced') === '1',
-      // The network connection talks to the device without TLS, which browsers only
-      // allow from a plain http page: an https site keeps its USB-only UI
+      // Network connection and Ethernet update talk to the device without TLS, which
+      // browsers only allow from a plain http page: an https site keeps its USB-only UI
       networkPage: location.protocol === 'http:',
       networkAddress: localStorage.getItem('network.address') || '',
+      ethernet: false, // device has the Ethernet CLI (network connection or "eth.status" answers)
+      // Ethernet firmware update support, from "eth.status":
+      // 'ok' | 'no-bootloader' | 'old-firmware' | 'not-connected'
+      ethOtaSupport: '',
+      connectedVia: '',  // 'serial' | 'network'
       busy: '',
       presets: [],
       map: null,
@@ -863,6 +869,275 @@ createApp({
       disconnect();
     }
 
+    // Ethernet firmware update: the device reboots into the bootloader's
+    // Ethernet DFU mode ("eth.ota") and this page uploads the firmware
+    // package over a WebSocket (lib/eth-dfu.js).
+    const ethOtaDialog = ref();
+    const ethOta = reactive({
+      state: 'choose',    // 'choose' | 'starting' | 'unavailable' | 'uploading' | 'done' | 'failed'
+      standalone: false,  // device already in update mode: nothing to send to it first
+      address: '',        // standalone: host[:port] of the update port
+      addressError: '',
+      reason: '',         // 'unavailable': key of ethOtaReasons
+      deviceReply: '',
+      pkg: null, pkgError: '',
+      ip: '', port: 8024,
+      inUpdateMode: false, // "eth.ota" accepted: the device is (re)booting into update mode
+      reconnect: false,    // reconnect over the network once the new firmware runs
+      status: '', stage: '', sent: 0, total: 0, error: '', errorCode: '',
+      erased: false,       // the device was told to erase its firmware: no way back to the old one
+      cancelAsk: false,    // asking to confirm a cancel (once erased)
+      anyway: false,       // upload a package that does not look like an Ethernet build
+      confirmed: true,     // 'done': the device ended the connection itself (firmware accepted)
+      reconnecting: false, copied: false,
+    });
+    let ethOtaAbort = null;
+    let ethOtaReconnectRun = 0;  // bumped to stop a running reconnect loop
+    const ethOtaReasons = {
+      'no-bootloader': {
+        title: "This device's bootloader can't do Ethernet updates",
+        text: 'Ethernet updates need the Ethernet version of the OTAFIX bootloader. ' +
+          'Install it once over USB (double-press reset and copy its update-*.uf2 file to the drive that appears), then try again. ' +
+          'Bluetooth OTA ("Start OTA") still works with the current bootloader.',
+        readme: 'Firmware update over Ethernet',
+      },
+      'old-firmware': {
+        title: "This firmware doesn't support Ethernet updates",
+        text: 'The device runs an Ethernet build of MeshCore without the "eth.ota" command. ' +
+          'Update it once over USB or Bluetooth OTA to a build that includes it. ' +
+          'The device is still running its current firmware.',
+        readme: 'Firmware update over Ethernet',
+      },
+      'not-connected': {
+        title: 'The device has no Ethernet connection',
+        text: 'eth.status reports "not connected": check the cable and the network (DHCP), then reconnect here.',
+      },
+      'device-error': {
+        title: 'The device refused the Ethernet update',
+        text: 'It is still running its current firmware.',
+      },
+      'no-reply': {
+        title: 'No answer from the device',
+        text: 'The device did not answer "eth.ota". If it restarted anyway, it is now in update mode ' +
+          '(for 5 minutes): close this and use "Resume update" at the top of the page to upload the firmware. ' +
+          'Otherwise reconnect with "Network" or "USB" and try again.',
+      },
+      'page-origin': {
+        title: 'Ethernet updates only work when this tool runs on your own computer',
+        text: 'This page uploads the firmware straight to the device. The device has no HTTPS, and browsers do not ' +
+          'let a page from an https site talk to a device without it; to keep other websites out, the device also ' +
+          `only accepts uploads from a page opened at http://localhost (this page is ${location.origin}). ` +
+          'Nothing was sent to the device. Run this tool on your computer and open http://localhost:8000: ' +
+          'it takes one command.',
+        readme: 'Run it locally',
+      },
+    };
+    // The bootloader's update port is plain ws:// and only takes pages from localhost
+    const ethOtaPageOk = () => location.protocol === 'http:' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+    // "host", "host:port", "[v6]:port", optionally with ws:// in front or a path behind
+    const parseEthOtaAddress = (text) => {
+      let addr = text.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[/?#].*$/, '');
+      if (!addr || /[\s@]/.test(addr)) return null;
+      if ((addr.match(/:/g) || []).length > 1 && !addr.startsWith('[')) addr = `[${addr}]`;  // bare IPv6
+      let url;
+      try { url = new URL(`ws://${addr}`); } catch (_) { return null; }
+      if (!url.hostname || url.port === '0') return null;
+      return { host: url.hostname, port: url.port ? Number(url.port) : 8024 };
+    };
+    const ethOtaReason = computed(() => ethOtaReasons[ethOta.reason] || {});
+    const ethOtaPercent = computed(() => ethOta.total ? Math.floor(100 * ethOta.sent / ethOta.total) : 0);
+    const ethOtaCommand = computed(() => {
+      const typed = parseEthOtaAddress(ethOta.address);
+      const host = ethOta.ip || typed?.host || '<device-ip>';
+      const portNr = ethOta.ip ? ethOta.port : typed?.port;
+      const port = portNr && portNr !== 8024 ? `:${portNr}` : '';
+      return `python tools/eth_dfu_upload.py ${host}${port} ${ethOta.pkg?.name || 'firmware.zip'}`;
+    });
+
+    const ethOtaBusy = computed(() => ethOta.state === 'starting' || ethOta.state === 'uploading');
+
+    // The package is read again each time the dialog opens (the file may have been rebuilt)
+    const resetEthOta = (standalone) => {
+      ethOtaReconnectRun++;
+      Object.assign(ethOta, {
+        state: 'choose', standalone, reason: '', deviceReply: '', pkg: null, pkgError: '', addressError: '',
+        inUpdateMode: false, reconnect: false, status: '', stage: '', sent: 0, total: 0, error: '', errorCode: '',
+        erased: false, cancelAsk: false, anyway: false, confirmed: true,
+        reconnecting: false, copied: false, ip: '', port: 8024,
+      });
+    };
+    const showEthOtaUnavailable = (reason) => {
+      ethOta.state = 'unavailable';
+      ethOta.reason = reason;
+      ethOtaDialog.value.show();
+    };
+
+    // "Update over Ethernet" in Info & Actions (connected device)
+    const startEthOTA = () => {
+      if (ethOtaBusy.value) return;
+      resetEthOta(false);
+      // Checked before anything is sent: the device would reboot into update mode for nothing
+      if (app.ethOtaSupport !== 'ok') showEthOtaUnavailable(app.ethOtaSupport);
+      else if (!ethOtaPageOk()) showEthOtaUnavailable('page-origin');
+      else ethOtaDialog.value.show();
+    };
+
+    // Header button: device already in update mode (e.g. after an interrupted update)
+    const openEthOtaStandalone = () => {
+      if (ethOtaBusy.value) { ethOtaDialog.value.show(); return; }
+      resetEthOta(true);
+      if (!ethOtaPageOk()) { showEthOtaUnavailable('page-origin'); return; }
+      const host = parseEthOtaAddress(app.networkAddress)?.host;
+      ethOta.address = host ? `${host}:8024` : '';
+      ethOtaDialog.value.show();
+    };
+
+    const onEthOtaFile = async(e) => {
+      const file = e.target.files[0];
+      e.target.value = '';  // so that picking the same (rebuilt) file again is noticed
+      if (!file) return;
+      ethOta.pkg = null;
+      ethOta.pkgError = '';
+      ethOta.anyway = false;
+      try {
+        ethOta.pkg = await readDfuPackage(file);
+      } catch (err) {
+        ethOta.pkgError = err.message;
+      }
+    };
+
+    const runEthOta = async() => {
+      if (!ethOta.pkg || ethOtaBusy.value) return;
+      if (ethOta.pkg.ethernet !== 'ota' && !ethOta.anyway) return;
+      ethOta.error = '';
+      ethOta.errorCode = '';
+      ethOta.addressError = '';
+      ethOtaReconnectRun++;  // a retry ends the wait for the device to come back
+      ethOta.reconnecting = false;
+
+      if (ethOta.standalone) {
+        const addr = parseEthOtaAddress(ethOta.address);
+        if (!addr) {
+          ethOta.addressError = 'Enter the device address, e.g. 192.168.1.50:8024';
+          ethOta.state = 'choose';
+          return;
+        }
+        ethOta.ip = addr.host;
+        ethOta.port = addr.port;
+      } else if (!ethOta.inUpdateMode) {
+        // Tell the device to reboot into update mode; it replies with where to upload
+        ethOta.state = 'starting';
+        let reply;
+        try {
+          reply = await cli.sendCommand('eth.ota');
+        } catch (err) {
+          ethOta.state = 'unavailable';
+          ethOta.reason = 'no-reply';
+          ethOta.deviceReply = '';
+          return;
+        }
+        const m = reply.match(/^OK.*?(\d+\.\d+\.\d+\.\d+):(\d+)/);
+        if (!m) {
+          ethOta.state = 'unavailable';
+          // Firmware without the command answers that it does not know it (and does not restart)
+          ethOta.reason = /unknown/i.test(reply) ? 'old-firmware' : 'device-error';
+          ethOta.deviceReply = reply;
+          return;
+        }
+        ethOta.ip = m[1];
+        ethOta.port = Number(m[2]);
+        ethOta.inUpdateMode = true;
+        ethOta.reconnect = app.connectedVia === 'network';
+        try { await disconnect(); } catch (_) {}  // the device is restarting anyway
+      }
+
+      ethOta.state = 'uploading';
+      ethOta.stage = '';
+      ethOta.cancelAsk = false;
+      ethOta.sent = 0;
+      ethOta.total = ethOta.pkg.bin.length;
+      ethOtaAbort = new AbortController();
+      // Always ws://: the bootloader has no TLS (ethOtaPageOk() made sure the page may use it)
+      const host = ethOta.ip.includes(':') && !ethOta.ip.startsWith('[') ? `[${ethOta.ip}]` : ethOta.ip;
+      try {
+        ethOta.confirmed = await ethDfuUpload(`ws://${host}:${ethOta.port}`, ethOta.pkg, {
+          signal: ethOtaAbort.signal,
+          onStatus: (text, stage) => {
+            ethOta.status = text;
+            ethOta.stage = stage;
+            if (stage === 'erase') ethOta.erased = true;
+            if (stage === 'activate') ethOta.cancelAsk = false;  // too late to cancel: the device has everything
+          },
+          onProgress: (sent, total) => { ethOta.sent = sent; ethOta.total = total; },
+        });
+      } catch (err) {
+        ethOta.state = 'failed';
+        ethOta.error = err.message;
+        ethOta.errorCode = err.code || '';
+        return;
+      } finally {
+        ethOtaAbort = null;
+        ethOta.cancelAsk = false;
+      }
+      ethOta.state = 'done';
+      if (ethOta.reconnect) reconnectAfterUpdate();
+    };
+
+    // Before the erase a cancel costs nothing (the device goes back to its firmware
+    // by itself); after it the device is left without firmware, so ask first.
+    const cancelEthOta = () => {
+      if (ethOta.erased) ethOta.cancelAsk = true;
+      else confirmCancelEthOta();
+    };
+    const confirmCancelEthOta = () => {
+      ethOta.cancelAsk = false;
+      if (ethOtaAbort) ethOtaAbort.abort();
+    };
+
+    // The new firmware needs a few seconds to boot and get its address
+    // (about a minute in all; closing the dialog, a retry or a new update ends it)
+    const reconnectAfterUpdate = async() => {
+      const run = ++ethOtaReconnectRun;
+      const active = () => run === ethOtaReconnectRun;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      ethOta.reconnecting = true;
+      const end = Date.now() + 65000;
+      await wait(5000);
+      while (active() && !app.connected && Date.now() < end) {
+        // The user connecting by hand meanwhile has priority
+        if (!app.connecting) await connect('network', { quiet: true }).catch(() => {});
+        if (!app.connected) await wait(3000);
+      }
+      if (!active()) return;
+      ethOta.reconnecting = false;
+      if (app.connected) {
+        ethOtaDialog.value.close();
+        showMessage('Firmware updated. Reconnected to the device.', 'check', 5000);
+      }
+    };
+
+    const closeEthOta = () => {
+      if (ethOtaBusy.value) return;
+      ethOtaReconnectRun++;
+      ethOta.reconnecting = false;
+      ethOtaDialog.value.close();
+    };
+
+    const copyEthOtaCommand = async() => {
+      try {
+        await navigator.clipboard.writeText(ethOtaCommand.value);
+        ethOta.copied = true;
+      } catch (_) {
+        showMessage('Could not copy: select the command and copy it by hand.', 'error', 4000);
+      }
+    };
+
+    // Leaving the page mid-upload leaves the device without firmware (in update mode)
+    window.addEventListener('beforeunload', (e) => {
+      if (ethOta.state === 'uploading') e.preventDefault();
+    });
+
     const startOTA = async() => {
       const reply = await cli.startOTA();
       if(reply.startsWith('Started: http')) {
@@ -1088,18 +1363,20 @@ createApp({
       return lines.join('\n');
     };
 
-    const connect = async(mode = 'serial') => {
+    // `quiet`: no alert on failure (automatic retries after an Ethernet update).
+    const connect = async(mode = 'serial', { quiet = false } = {}) => {
+      if (app.connecting) return;
       let url;
       if (mode === 'network') {
         const address = app.networkAddress.trim();
         if (!address) {
-          alert('Enter the device address, e.g. 192.168.1.50');
+          if (!quiet) alert('Enter the device address, e.g. 192.168.1.50');
           return;
         }
         try {
           url = networkUrl(address);
         } catch (err) {
-          alert(err.message);
+          if (!quiet) alert(err.message);
           return;
         }
         localStorage.setItem('network.address', address);
@@ -1116,17 +1393,35 @@ createApp({
         await cli.setTime((Date.now() / 1000) | 0);
         showMessage('Time sync: OK');
         await getData();
+        // Ethernet builds answer "ETH: <ip>:23 ws:8023 ota:8024"; others reply with an error.
+        // Not asked on an https site, where an Ethernet update can't be offered anyway.
+        app.ethernet = mode === 'network';
+        app.ethOtaSupport = '';
+        if (app.networkPage) {
+          try {
+            const eth = await cli.sendCommand('eth.status');
+            if (eth.startsWith('ETH:')) {
+              app.ethernet = true;
+              app.ethOtaSupport = /not connected/.test(eth) ? 'not-connected'
+                : /ota:\d+/.test(eth) ? 'ok'
+                : /ota:no-bootloader/.test(eth) ? 'no-bootloader'
+                : 'old-firmware';
+            }
+          } catch (_) {}
+        }
         app.connected = true;
+        app.connectedVia = mode;
         app.locked = false;
       }
       catch(err) {
         await cli.disconnect();
-        alert(`Cannot connect: ${err.message}${hint ? '\n\n' + hint : ''}`);
+        if (!quiet) alert(`Cannot connect: ${err.message}${hint ? '\n\n' + hint : ''}`);
       }
       finally {
         app.busy = '';
         app.connecting = false;
       }
+      if (!app.connected) return;  // a failed (re)connect attempt: nothing to load presets for
       await getPresets();
       console.log(app);
     }
@@ -1149,7 +1444,7 @@ createApp({
     const consoleCommands = [
       // device / session
       'ver', 'board', 'reboot', 'clkreboot', 'poweroff', 'shutdown',
-      'clock', 'clock sync', 'time', 'start ota', 'eth.status', 'erase',
+      'clock', 'clock sync', 'time', 'start ota', 'eth.status', 'eth.ota', 'erase',
       'advert', 'advert.zerohop', 'password',
       'neighbors', 'neighbor.remove', 'discover.neighbors',
       'clear stats', 'stats-core', 'stats-radio', 'stats-packets',
@@ -1342,6 +1637,8 @@ createApp({
     return {
       app, connect, disconnect,
       reboot, erase, sendAdvert, startOTA,
+      ethOtaDialog, ethOta, ethOtaReason, ethOtaPercent, ethOtaCommand, ethOtaBusy, startEthOTA, openEthOtaStandalone,
+      onEthOtaFile, runEthOta, cancelEthOta, confirmCancelEthOta, closeEthOta, copyEthOtaCommand,
       statsDialog, stats, statsRows, openStats, refreshStats,
       setData, snackbar, showMessage, setRadioPreset,
       mapDialog, showMap, setMapLatLon, requestLocation,

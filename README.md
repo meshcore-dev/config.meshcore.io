@@ -18,9 +18,9 @@ Web-based configuration tool for MeshCore Repeater, Room Server and Sensor nodes
 - A MeshCore repeater / room server / sensor node
 - **USB:** a browser with [Web Serial API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API)
   support (Chrome, Edge, Opera), and the page opened over HTTPS or from localhost (required by Web Serial)
-- **Network connection:** any current browser, and the page opened from `http://localhost`
-  ([Run it locally](#run-it-locally)). It is not available on an HTTPS site: there the tool only
-  shows its USB **Connect** button.
+- **Network connection and Ethernet update:** any current browser, and the page opened from
+  `http://localhost` ([Run it locally](#run-it-locally)). They are not available on an HTTPS site:
+  there the tool only shows its USB **Connect** button.
 
 ## Run it locally
 
@@ -70,6 +70,51 @@ Firmware without WebSocket support can still be reached through a
 WebSocket-to-TCP bridge: run `websockify 8023 <device-ip>:23`, then enter the
 bridge's host and port (not the device's) in the tool.
 
+## Firmware update over Ethernet
+
+With an Ethernet firmware build that supports it and the Ethernet version of the
+[OTAFIX bootloader](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX)
+(its board `wiscore_rak4631_ethernet_board`, installed once over USB), the tool updates
+the firmware over the network by itself. Like the network connection, it needs the tool
+[run locally](#run-it-locally): the bootloader has no HTTPS and only accepts pages from
+`http://localhost`.
+
+Before you start:
+
+- **Don't cut power during the update.** On a PoE-only node, unplugging the Ethernet cable
+  cuts power; the node then needs Bluetooth or USB to recover. If it's hard to reach, fit a
+  charged battery first.
+- **Only upload an Ethernet build** (its name ends in `_ethernet`, like
+  `RAK_4631_repeater_ethernet`), or the node will drop off the network. The
+  tool warns when the package doesn't look like one, and asks before uploading it anyway.
+
+1. Connect to the device (**Network** or **USB**) and click **Update over Ethernet** (in
+   Info & Actions, shown for Ethernet builds).
+2. Pick the `firmware.zip` of a MeshCore Ethernet build. It is checked (zip integrity,
+   application-only package, firmware checksum) before anything is sent to the device.
+3. Click **Start update**: the device reboots into its Ethernet update mode, and the page
+   uploads the firmware over a WebSocket (port 8024) with a progress bar. Keep the page
+   open and in front until it is done (browsers slow down background tabs). The device
+   confirms a good update by ending the connection itself; the tool warns when that
+   confirmation does not come. When connected over **Network**, the tool reconnects by
+   itself once the new firmware runs.
+
+If nothing gets uploaded, the device goes back to its current firmware after 5 minutes.
+Once the upload has started the old firmware is erased: if the update is interrupted (or
+cancelled, which asks first), the device stays in update mode until an upload succeeds.
+Retry from the same dialog, or, after reloading the page, with **Resume update** in the
+header (it uploads to a device that is already in update mode).
+
+The tool reads `eth.status` when connecting and only offers the update when the device
+reports support. Otherwise the button explains what is missing (bootloader, firmware or
+network connection) without sending anything. If the upload can't reach the device, check
+that this computer can reach the device's network and that TCP 8024 isn't blocked.
+
+From the command line, the OTAFIX bootloader repository has `tools/eth_dfu_upload.py`
+(`adafruit-nrfutil` over TCP).
+
+Only tested on a RAK4631 with a RAK13800 (W5100S) Ethernet module.
+
 ## Configuration Sections
 
 | Section | Description |
@@ -92,6 +137,7 @@ index.html          Main application
 src/gui.js          Vue 3 application logic
 src/config-model.js Region tree / access list diffing and validation
 lib/serial-cli.js   Serial CLI communication layer (Web Serial, WebSocket)
+lib/eth-dfu.js      Ethernet firmware update: package reader and uploader
 lib/vanity-key-generator.js   Multi-core vanity key generation
 lib/vanity-key-worker.js      Web Worker for key brute-forcing
 lib/ed25519-vanity.js         Minimal ed25519 arithmetic for the key search
