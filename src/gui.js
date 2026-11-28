@@ -43,6 +43,10 @@ createApp({
       connected: false,
       locked: true,
       showAdvanced: localStorage.getItem('show.advanced') === '1',
+      // The network connection talks to the device without TLS, which browsers only
+      // allow from a plain http page: an https site keeps its USB-only UI
+      networkPage: location.protocol === 'http:',
+      networkAddress: localStorage.getItem('network.address') || '',
       busy: '',
       presets: [],
       map: null,
@@ -1044,10 +1048,71 @@ createApp({
       showMessage(`Device replied: ${reply}`, 'info');
     }
 
-    const connect = async() => {
-      app.connecting = true;
+    // Accepts "host:port" or a full ws:// / wss:// URL. Returns a validated URL string
+    // or throws an Error with a user-friendly message.
+    const networkUrl = (address) => {
+      const addr = address.trim();
+      const invalid = (why) => new Error(`Invalid address "${addr}"${why}. Use the device's IP address, e.g. 192.168.1.50 (or host:port)`);
+      const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(addr);
+      let url;
       try {
-        await cli.connect();
+        url = new URL(hasScheme ? addr : `ws://${addr}`);
+      } catch (e) {
+        throw invalid('');
+      }
+      if (hasScheme && url.protocol !== 'ws:' && url.protocol !== 'wss:') {
+        throw invalid(' (only ws:// or wss:// URLs are supported)');
+      }
+      if (!url.hostname) throw invalid(' (missing host)');
+      if (!hasScheme && !url.port) url.port = '8023'; // firmware WebSocket port
+      if (url.port === '23') {
+        throw new Error('Port 23 is the raw telnet port, which browsers cannot open. Use the WebSocket port (8023 by default).');
+      }
+      return url.href;
+    };
+
+    // Checklist shown when the network connection itself could not be opened.
+    const networkHint = (url) => {
+      const { hostname, port } = new URL(url);
+      const tcp = port || (url.startsWith('wss:') ? '443' : '80');
+      const lines = [
+        'Check:',
+        `1. The address is right: "ping ${hostname}" answers.`,
+        `2. The node runs Ethernet firmware with the WebSocket console: over USB, "eth.status" shows ws:${tcp}.`,
+        `3. This computer can reach the node's network: no VLAN or firewall blocking TCP ${tcp}.`,
+        '4. No other session took over: the node serves one telnet or browser session at a time.',
+      ];
+      if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+        lines.push(`5. This page is opened from http://localhost: the node refuses other pages by default (this one is ${location.origin}), see README.`);
+      }
+      return lines.join('\n');
+    };
+
+    const connect = async(mode = 'serial') => {
+      let url;
+      if (mode === 'network') {
+        const address = app.networkAddress.trim();
+        if (!address) {
+          alert('Enter the device address, e.g. 192.168.1.50');
+          return;
+        }
+        try {
+          url = networkUrl(address);
+        } catch (err) {
+          alert(err.message);
+          return;
+        }
+        localStorage.setItem('network.address', address);
+      }
+      app.connecting = true;
+      let hint = '';
+      try {
+        if (mode === 'network') {
+          hint = networkHint(url);
+          await cli.connectNetwork(url);
+          hint = '';
+        }
+        else await cli.connect();
         await cli.setTime((Date.now() / 1000) | 0);
         showMessage('Time sync: OK');
         await getData();
@@ -1055,9 +1120,11 @@ createApp({
         app.locked = false;
       }
       catch(err) {
-        alert(`Cannot connect: ${err.message}`);
+        await cli.disconnect();
+        alert(`Cannot connect: ${err.message}${hint ? '\n\n' + hint : ''}`);
       }
       finally {
+        app.busy = '';
         app.connecting = false;
       }
       await getPresets();
@@ -1070,12 +1137,19 @@ createApp({
       app.locked = true;
     }
 
+    cli.onDisconnect = () => {
+      if (!app.connected) return; // still inside connect(): its catch reports the failure
+      disconnect();
+      app.busy = '';
+      showMessage('Connection lost: the device closed the connection.', 'link_off', 6000);
+    };
+
     // Commands accepted by the current MeshCore CommonCLI, plus the
     // repeater / room-server extras. Used for console auto-complete.
     const consoleCommands = [
       // device / session
       'ver', 'board', 'reboot', 'clkreboot', 'poweroff', 'shutdown',
-      'clock', 'clock sync', 'time', 'start ota', 'erase',
+      'clock', 'clock sync', 'time', 'start ota', 'eth.status', 'erase',
       'advert', 'advert.zerohop', 'password',
       'neighbors', 'neighbor.remove', 'discover.neighbors',
       'clear stats', 'stats-core', 'stats-radio', 'stats-packets',
