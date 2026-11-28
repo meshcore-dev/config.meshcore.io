@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MeshCore Repeater / Room server USB setup</title>
+  <title>MeshCore Repeater / Room server setup</title>
   <link href="./lib/css/beer.css" rel="stylesheet">
   <link href="./css/style.css" rel="stylesheet">
   <link rel="stylesheet" href="./lib/css/leaflet.css" />
@@ -23,7 +23,7 @@
     </div>
     <header>
       <nav>
-        <h5 class="small">Repeater / Room server USB setup</h5>
+        <h5 class="small">Repeater / Room server setup</h5>
         <span class="max"></span>
         <button v-if="app.connected" @click="disconnect">
           <i>usb_off</i><span>Disconnect</span>
@@ -32,9 +32,26 @@
           <progress class="circle small"></progress>
           <span>Connecting...</span>
         </button>
-        <button v-else @click="connect">
-          <i>usb</i><span>Connect</span>
-        </button>
+        <template v-else>
+          <!-- Network features need a plain http page (the devices have no TLS): not shown on an https site -->
+          <template v-if="app.networkPage">
+            <div class="field border small no-margin network-address">
+              <input v-model="app.networkAddress" placeholder="192.168.1.50"
+                aria-label="Device network address" spellcheck="false" autocapitalize="off" autocomplete="off"
+                @keyup.enter="connect('network')">
+            </div>
+            <button class="border" @click="connect('network')" title="Connect over the network (WebSocket console on Ethernet firmware, or a WebSocket-to-TCP bridge)">
+              <i>lan</i><span>Network</span>
+            </button>
+          </template>
+          <button @click="connect('serial')" :title="app.networkPage ? 'Connect over USB (Web Serial)' : null">
+            <i>usb</i><span>{{ app.networkPage ? 'USB' : 'Connect' }}</span>
+          </button>
+          <button v-if="app.networkPage" class="border" @click="openEthOtaStandalone"
+            title="Upload firmware to a device that is already in Ethernet update mode">
+            <i>system_update_alt</i><span>Resume update</span>
+          </button>
+        </template>
       </nav>
     </header>
 
@@ -161,6 +178,132 @@
           <progress v-if="consoleBusy" class="circle small"></progress>
         </form>
       </div>
+    </dialog>
+
+    <dialog ref="ethOtaDialog" class="eth-ota-dialog">
+      <header>
+        <nav>
+          <h6>{{ ethOta.state === 'unavailable' ? ethOtaReason.title : 'Ethernet firmware update' }}</h6>
+          <span class="max"></span>
+          <button class="transparent circle" @click="closeEthOta" :disabled="ethOtaBusy" aria-label="Close" title="Close"><i>close</i></button>
+        </nav>
+      </header>
+
+      <template v-if="ethOta.state === 'unavailable'">
+        <p>{{ ethOtaReason.text }}</p>
+        <p v-if="ethOta.deviceReply">Device replied: <code>{{ ethOta.deviceReply }}</code></p>
+        <p v-if="ethOtaReason.readme" class="small-text">Details: "{{ ethOtaReason.readme }}" in the
+          <a class="link" href="README.md" target="_blank" rel="noopener">README</a>.</p>
+      </template>
+
+      <template v-else-if="ethOta.state === 'choose' || ethOta.state === 'starting'">
+        <p v-if="!ethOta.standalone">
+          Pick the firmware package (the <code>firmware.zip</code> of a MeshCore Ethernet build). When you start, the
+          device reboots into its update mode and this page uploads the firmware over the network.
+          The device stops working as a repeater until the update is done; if nothing gets uploaded it goes back to
+          its current firmware after 5 minutes.</p>
+        <template v-else>
+          <p>Upload firmware to a device that is already in Ethernet update mode, for example after an interrupted
+            update. (To update a running device, connect to it and use <b>Update over Ethernet</b> instead.)</p>
+          <div class="field label border small">
+            <input placeholder=" " v-model="ethOta.address" id="eth-ota-addr" spellcheck="false" autocapitalize="off">
+            <label for="eth-ota-addr">Device address (ip:8024)</label>
+          </div>
+          <p v-if="ethOta.addressError" class="eth-ota-error" role="alert"><i>error</i> {{ ethOta.addressError }}</p>
+        </template>
+        <div class="eth-ota-file">
+          <button class="border" @click="$refs.ethOtaFile.click()" :disabled="ethOtaBusy"><i>folder_open</i><span>Choose firmware.zip</span></button>
+          <input ref="ethOtaFile" type="file" accept=".zip,application/zip" hidden @change="onEthOtaFile">
+          <span v-if="ethOta.pkg"><b>{{ ethOta.pkg.name }}</b> ({{ Math.round(ethOta.pkg.bin.length / 1024) }} KB firmware)</span>
+        </div>
+        <p v-if="ethOta.pkgError" class="eth-ota-error" role="alert"><i>error</i> {{ ethOta.pkgError }}</p>
+        <div v-if="ethOta.pkg && ethOta.pkg.ethernet !== 'ota'" class="eth-ota-error" role="alert">
+          <i>warning</i>
+          <div>
+            <span v-if="ethOta.pkg.ethernet === 'no'">This firmware doesn't look like an Ethernet build: after installing
+              it the node will no longer be reachable over the network.</span>
+            <span v-else>This firmware looks like an Ethernet build without Ethernet update support: after installing
+              it, the next update needs USB or Bluetooth.</span>
+            <label class="checkbox">
+              <input type="checkbox" v-model="ethOta.anyway" :disabled="ethOtaBusy">
+              <span>Upload anyway</span>
+            </label>
+          </div>
+        </div>
+        <ul class="eth-ota-safety">
+          <li><b>Don't cut power during the update.</b> On a PoE-only node, unplugging the Ethernet cable cuts power;
+            the node then needs Bluetooth or USB to recover. If it's hard to reach, fit a charged battery first.</li>
+          <li><b>Only upload an Ethernet build</b> (its name ends in <code>_ethernet</code>, like <code>RAK_4631_repeater_ethernet</code>), or the node will drop off the network.</li>
+        </ul>
+        <nav class="right-align">
+          <button @click="runEthOta" :disabled="!ethOta.pkg || ethOtaBusy || (ethOta.pkg.ethernet !== 'ota' && !ethOta.anyway) || (ethOta.standalone && !ethOta.address.trim())">
+            <i>upload</i><span>{{ ethOta.state === 'starting' ? 'Starting...' : 'Start update' }}</span>
+          </button>
+        </nav>
+        <details class="small-text">
+          <summary>Use the command line instead</summary>
+          <p>With Python and <code>adafruit-nrfutil</code> (<code>pip install adafruit-nrfutil</code>), from the
+            OTAFIX bootloader repository, once the device is in update mode:</p>
+          <pre class="eth-ota-command">{{ ethOtaCommand }}</pre>
+          <button class="small border" @click="copyEthOtaCommand">
+            <i>{{ ethOta.copied ? 'check' : 'content_copy' }}</i><span>{{ ethOta.copied ? 'Copied' : 'Copy' }}</span>
+          </button>
+        </details>
+      </template>
+
+      <template v-else-if="ethOta.state === 'uploading'">
+        <p role="status">{{ ethOta.status }}</p>
+        <progress :value="ethOta.sent" :max="ethOta.total || 1" aria-label="Firmware upload progress"></progress>
+        <p class="small-text">{{ ethOtaPercent }}% · {{ Math.round(ethOta.sent / 1024) }} of {{ Math.round(ethOta.total / 1024) }} KB
+          · {{ ethOta.ip }}:{{ ethOta.port }}</p>
+        <p class="small-text">Keep this page open and in front (browsers slow down background tabs) until it is done.
+          Don't cut power to the device.</p>
+        <template v-if="ethOta.cancelAsk">
+          <p class="eth-ota-error" role="alert"><i>warning</i> Cancel the update? The old firmware is already erased:
+            the node stays in update mode and does nothing until you upload again.</p>
+          <nav class="right-align">
+            <button class="border" @click="ethOta.cancelAsk = false"><span>Keep uploading</span></button>
+            <button class="error" @click="confirmCancelEthOta"><i>cancel</i><span>Cancel the update</span></button>
+          </nav>
+        </template>
+        <nav v-else-if="ethOta.stage !== 'activate'" class="right-align">
+          <button class="border" @click="cancelEthOta"><i>cancel</i><span>Cancel</span></button>
+        </nav>
+      </template>
+
+      <template v-else-if="ethOta.state === 'done'">
+        <p v-if="ethOta.confirmed" role="status"><i class="eth-ota-ok">check_circle</i> <b>Device programmed.</b> It is starting the new firmware.</p>
+        <template v-else>
+          <p class="eth-ota-error" role="alert"><i>warning</i> The firmware was sent, but the device did not confirm that it accepted it.</p>
+          <p>If it does not come back with the new firmware, it is still in Ethernet update mode: retry the upload.</p>
+          <nav class="right-align">
+            <button class="border" @click="runEthOta"><i>refresh</i><span>Retry upload</span></button>
+          </nav>
+        </template>
+        <p v-if="ethOta.reconnecting"><progress class="circle small"></progress> Waiting for the device to come back to reconnect...</p>
+        <p v-else-if="ethOta.reconnect">It has not come back yet: check it, then connect again with <b>Network</b>.
+          If it stays unreachable it may still be in update mode: upload again with <b>Resume update</b> at the top of the page.</p>
+        <p v-else>Connect again once it is back, with <b>Network</b> or <b>USB</b> at the top of the page (the browser
+          needs a click to reopen a USB port).</p>
+      </template>
+
+      <template v-else-if="ethOta.state === 'failed'">
+        <p class="eth-ota-error" role="alert"><i>error</i> {{ ethOta.error }}</p>
+        <p v-if="ethOta.erased">The old firmware is already erased: the node stays in update mode and does nothing
+          until an upload succeeds. Check the network and retry; if you close this, use <b>Resume update</b> at the
+          top of the page.</p>
+        <p v-else-if="ethOta.standalone">If the device has no valid firmware (an interrupted update), it stays in
+          update mode: check the address and the network and retry.</p>
+        <p v-else-if="ethOta.errorCode !== 'unreachable'">The old firmware was not erased: without an upload the
+          device goes back to it 5 minutes after it entered update mode.</p>
+        <nav class="right-align">
+          <button class="border" @click="closeEthOta"><span>Close</span></button>
+          <button v-if="ethOta.standalone" class="border" @click="ethOta.state = 'choose'"><span>Change address or file</span></button>
+          <button @click="runEthOta"><i>refresh</i><span>Retry upload</span></button>
+        </nav>
+      </template>
+
+      <p class="small-text eth-ota-note">Ethernet updates have only been tested on a RAK4631 with a RAK13800 (W5100S) Ethernet module.</p>
     </dialog>
 
     <dialog ref="statsDialog" class="stats-dialog">
@@ -310,6 +453,16 @@
                 <p>Please visit <b><a target="_blank"
                       href="https://github.com/ripplebiz/MeshCore/blob/main/docs/faq.md#q-how-to--update-repeater-and-room-server-firmware-over-the-air">FAQ</a></b>
                   for more information.</p>
+              </div>
+            </button>
+            <button v-if="app.ethernet && app.ethOtaSupport" @click="startEthOTA">
+              <i>lan</i>
+              <span>Update over Ethernet</span>
+              <div class="tooltip right max bottom" @click.stop>
+                <p v-if="app.ethOtaSupport === 'ok'">Update the firmware over the network: pick a firmware.zip, the
+                  device reboots into its Ethernet update mode and this page uploads it.</p>
+                <p v-else>Not available on this device: click for details.</p>
+                <p>Only tested on a RAK4631 with a RAK13800 (W5100S) Ethernet module.</p>
               </div>
             </button>
             <button @click="reboot">
