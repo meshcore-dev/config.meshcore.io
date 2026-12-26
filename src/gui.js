@@ -559,7 +559,8 @@ createApp({
           }
 
           if(key === 'radio') {
-            value = `${vars.radio.freq},${vars.radio.bw + '.0'},${vars.radio.sf},${vars.radio.cr}`
+            const bw = String(vars.radio.bw);
+            value = `${vars.radio.freq},${bw.includes('.') ? bw : bw + '.0'},${vars.radio.sf},${vars.radio.cr}`
           }
           console.log('saving', key, ':', value);
 
