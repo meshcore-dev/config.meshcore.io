@@ -158,8 +158,9 @@ export function validateRegions(list) {
     if (!isValidRegionName(name)) {
       return `"${name}" is not a valid region name. Use letters, digits, "-", "#" or "$" with no spaces.`;
     }
-    if (seen.has(name.toLowerCase())) return `Duplicate region name: "${name}".`;
-    seen.add(name.toLowerCase());
+    const key = name.replace(/^#/, '').toLowerCase();   // "sf" and "#sf" are one region on the device
+    if (seen.has(key)) return `Duplicate region name: "${name}".`;
+    seen.add(key);
   }
   return null;
 }
