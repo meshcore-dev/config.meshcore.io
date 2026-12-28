@@ -25,6 +25,9 @@ export function isValidRegionName(name) {
   return true;
 }
 
+/** Name as the firmware compares it. From 1.12 on it ignores a leading '#' (hashOptional). */
+const matchName = (name, hashOptional) => (hashOptional ? name.replace(/^#/, '') : name);
+
 const childrenOf = (list, uid) => list.filter((r) => r.parentUid === uid);
 
 /** Descendants of `uid` in pre-order, i.e. parents always before children */
@@ -66,7 +69,7 @@ export function regionParentOptions(list, uid) {
  *  4. flood flags last, because `region put` and `region default` each reset a
  *     region to flood-allowed.
  *
- * @param {{list: Array, homeUid: string, defaultUid: string, supportsDefault: boolean}} current
+ * @param {{list: Array, homeUid: string, defaultUid: string, supportsDefault: boolean, hashOptional: boolean}} current
  * @param {{list: Array, homeUid: string, defaultUid: string}} device
  * @returns {string[]} commands, ending with `region save` when non-empty
  */
@@ -109,13 +112,12 @@ export function buildRegionCommands(current, device) {
     .sort((a, b) => regionDepth(device.list, b) - regionDepth(device.list, a))
     .map((uid) => prevName(uid));
 
-  // The firmware ignores a leading '#' when matching names, so `region put` has
-  // reused any entry whose name is still wanted and removing it would drop it
-  const bare = (name) => name.replace(/^#/, '');
-  const wanted = new Set(current.list.map((r) => bare(r.name)));
+  // `region put` has reused any entry whose name is still wanted, so removing
+  // it would drop it
+  const wanted = new Set(current.list.map((r) => matchName(r.name, current.hashOptional)));
 
   for (const name of [...removals, ...staleNames]) {
-    if (!wanted.has(bare(name))) cmds.push(`region remove ${name}`);
+    if (!wanted.has(matchName(name, current.hashOptional))) cmds.push(`region remove ${name}`);
   }
 
   // 3. default region
@@ -147,9 +149,10 @@ export function buildRegionCommands(current, device) {
 
 /**
  * @param {Array} list
+ * @param {boolean} hashOptional "sf" and "#sf" are one region on the device
  * @returns {string|null} an error message, or null when the tree is valid
  */
-export function validateRegions(list) {
+export function validateRegions(list, hashOptional) {
   const seen = new Set();
   for (const r of list) {
     if (r.uid === ROOT_UID) continue;
@@ -158,7 +161,7 @@ export function validateRegions(list) {
     if (!isValidRegionName(name)) {
       return `"${name}" is not a valid region name. Use letters, digits, "-", "#" or "$" with no spaces.`;
     }
-    const key = name.replace(/^#/, '').toLowerCase();   // "sf" and "#sf" are one region on the device
+    const key = matchName(name, hashOptional).toLowerCase();
     if (seen.has(key)) return `Duplicate region name: "${name}".`;
     seen.add(key);
   }

@@ -316,6 +316,7 @@ createApp({
     const regions = reactive({
       supported: false,
       supportsDefault: false,
+      hashOptional: false,
       truncated: false,
       list: [],          // [{ uid, name, parentUid, flood }], root first
       homeUid: ROOT_UID,
@@ -346,6 +347,7 @@ createApp({
 
       regions.supported = tree.supported;
       regions.truncated = tree.truncated;
+      regions.hashOptional = versionAtLeast(fwVersion.value, [1, 12, 0]);
       if (!tree.supported) {
         regions.list = [];
         regionsDevice.list = [];
@@ -405,7 +407,7 @@ createApp({
     const regionsChanged = computed(() => buildRegionCommands().length > 0);
 
     const validateRegions = () =>
-      (regionsEditable.value ? checkRegions(regions.list) : null);
+      (regionsEditable.value ? checkRegions(regions.list, regions.hashOptional) : null);
 
     // ======================= ACCESS CONTROL LIST =======================
 
