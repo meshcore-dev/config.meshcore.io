@@ -525,7 +525,16 @@ createApp({
       const varsDevice = app.device.varsDevice;
       const rebootKeys = new Set(['radio', 'prv.key']);
 
-      const invalid = validateRegions() || validateAcl();
+      // the firmware parses these with atof(), which stops at a decimal comma
+      let badCoordinate = null;
+      for (const key of ['lat', 'lon']) {
+        if (typeof vars[key] !== 'string' || vars[key] === varsDevice[key]) continue;
+        const value = vars[key].trim().replace(',', '.');
+        if (Number.isFinite(Number(value))) vars[key] = value;
+        else badCoordinate = `"${vars[key]}" is not a valid coordinate.`;
+      }
+
+      const invalid = badCoordinate || validateRegions() || validateAcl();
       if (invalid) {
         alert(`Cannot save:\n\n${invalid}`);
         return;
