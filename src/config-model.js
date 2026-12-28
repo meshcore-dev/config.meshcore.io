@@ -109,7 +109,14 @@ export function buildRegionCommands(current, device) {
     .sort((a, b) => regionDepth(device.list, b) - regionDepth(device.list, a))
     .map((uid) => prevName(uid));
 
-  for (const name of [...removals, ...staleNames]) cmds.push(`region remove ${name}`);
+  // The firmware ignores a leading '#' when matching names, so `region put` has
+  // reused any entry whose name is still wanted and removing it would drop it
+  const bare = (name) => name.replace(/^#/, '');
+  const wanted = new Set(current.list.map((r) => bare(r.name)));
+
+  for (const name of [...removals, ...staleNames]) {
+    if (!wanted.has(bare(name))) cmds.push(`region remove ${name}`);
+  }
 
   // 3. default region
   if (current.supportsDefault) {
