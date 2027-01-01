@@ -2,7 +2,7 @@ import { createApp, ref, reactive, onMounted, computed, watch } from '../lib/vue
 import { SerialCLI } from '../lib/serial-cli.js';
 import { VanityKeyGenerator } from '../lib/vanity-key-generator.js';
 import {
-  ROOT_UID, isValidRegionName, regionDescendants, regionParentOptions,
+  ROOT_UID, matchName, isValidRegionName, regionDescendants, regionParentOptions,
   buildRegionCommands as diffRegions, validateRegions as checkRegions,
   ACL_ROLES, aclRole, setAclRole, isValidPubKey,
   buildAclCommands as diffAcl, validateAcl as checkAcl,
@@ -889,14 +889,17 @@ createApp({
      * everything.
      */
     const importRegions = (imported) => {
-      const uidByDeviceName = new Map(regionsDevice.list.map((r) => [r.name, r.uid]));
+      const nameKey = (name) => matchName(String(name), regions.hashOptional);
+      const deviceByName = new Map(regionsDevice.list.map((r) => [nameKey(r.name), r]));
       const uidByName = new Map([['*', ROOT_UID]]);
 
       const list = (imported.list || []).map((r) => {
         const name = String(r.name ?? '');
-        const uid = name === '*' ? ROOT_UID : (uidByDeviceName.get(name) ?? nextUid());
-        uidByName.set(name, uid);
-        return { uid, name, _parent: r.parent, flood: !!r.flood };
+        const key = nameKey(name);
+        const existing = deviceByName.get(key);
+        const uid = name === '*' ? ROOT_UID : (existing?.uid ?? nextUid());
+        uidByName.set(key, uid);
+        return { uid, name: existing?.name ?? name, _parent: r.parent, flood: !!r.flood };
       });
 
       // An exported tree always carries its root; synthesise one if it does not
@@ -907,16 +910,16 @@ createApp({
       for (const r of list) {
         r.parentUid = r.uid === ROOT_UID
           ? null
-          : (r._parent == null ? ROOT_UID : (uidByName.get(String(r._parent)) ?? ROOT_UID));
+          : (r._parent == null ? ROOT_UID : (uidByName.get(nameKey(r._parent)) ?? ROOT_UID));
         delete r._parent;
       }
 
       regions.list = list;
       regions.homeUid = imported.home && imported.home !== '*'
-        ? (uidByName.get(String(imported.home)) ?? ROOT_UID)
+        ? (uidByName.get(nameKey(imported.home)) ?? ROOT_UID)
         : ROOT_UID;
       regions.defaultUid = imported.default
-        ? (uidByName.get(String(imported.default)) ?? '')
+        ? (uidByName.get(nameKey(imported.default)) ?? '')
         : '';
     };
 

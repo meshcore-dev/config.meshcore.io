@@ -26,7 +26,7 @@ export function isValidRegionName(name) {
 }
 
 /** Name as the firmware compares it. From 1.12 on it ignores a leading '#' (hashOptional). */
-const matchName = (name, hashOptional) => (hashOptional ? name.replace(/^#/, '') : name);
+export const matchName = (name, hashOptional) => (hashOptional ? name.replace(/^#/, '') : name);
 
 const childrenOf = (list, uid) => list.filter((r) => r.parentUid === uid);
 
