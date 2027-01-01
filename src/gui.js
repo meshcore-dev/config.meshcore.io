@@ -531,7 +531,7 @@ createApp({
         if (typeof vars[key] !== 'string' || vars[key] === varsDevice[key]) continue;
         const value = vars[key].trim().replace(',', '.');
         // Number() also takes forms like 0b10, which atof() reads as 0
-        if (/^([+-]?(\d+(\.\d*)?|\.\d+))?$/.test(value)) vars[key] = value;
+        if (/^([+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?)?$/.test(value) && Number.isFinite(Number(value))) vars[key] = value;
         else badCoordinate = `"${vars[key]}" is not a valid coordinate.`;
       }
 
