@@ -240,8 +240,13 @@ createApp({
     const showMap = () => {
       const vars = app.device.vars;
       if(!app.map) initMap();
-      app.map.setView([vars.lat, vars.lon], 2);
-      app.marker.setLatLng(L.latLng(vars.lat, vars.lon));
+      // typed but not saved yet: may use a decimal comma or not be a number at all
+      const [lat, lon] = [vars.lat, vars.lon].map(v => {
+        const n = Number(String(v).replace(',', '.'));
+        return Number.isFinite(n) ? n : 0;
+      });
+      app.map.setView([lat, lon], 2);
+      app.marker.setLatLng(L.latLng(lat, lon));
       mapDialog.value.show();
     }
 
@@ -525,7 +530,18 @@ createApp({
       const varsDevice = app.device.varsDevice;
       const rebootKeys = new Set(['radio', 'prv.key']);
 
-      const invalid = validateRegions() || validateAcl();
+      // the firmware parses these with atof(), which stops at a decimal comma
+      let badCoordinate = null;
+      for (const [key, limit] of [['lat', 90], ['lon', 180]]) {
+        if (vars[key] === varsDevice[key]) continue;
+        // not only typed strings: an imported file may carry numbers
+        const value = String(vars[key]).trim().replace(',', '.');
+        // Number() also takes forms like 0b10, which atof() reads as 0
+        if (/^([+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?)?$/.test(value) && Math.abs(Number(value)) <= limit) vars[key] = value;
+        else badCoordinate = `"${vars[key]}" is not a valid coordinate (${key} must be between -${limit} and ${limit}).`;
+      }
+
+      const invalid = badCoordinate || validateRegions() || validateAcl();
       if (invalid) {
         alert(`Cannot save:\n\n${invalid}`);
         return;
